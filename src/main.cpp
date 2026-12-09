@@ -1,100 +1,63 @@
-/**
- * Include the Geode headers.
- */
 #include <Geode/Geode.hpp>
+#include <Geode/modify/GJBaseGameLayer.hpp>
 
-/**
- * Brings cocos2d and all Geode namespaces to the current scope.
- */
 using namespace geode::prelude;
 
-/**
- * `$modify` lets you extend and modify GD's classes.
- * To hook a function in Geode, simply $modify the class
- * and write a new function definition with the signature of
- * the function you want to hook.
- *
- * Here we use the overloaded `$modify` macro to set our own class name,
- * so that we can use it for button callbacks.
- *
- * Notice the header being included, you *must* include the header for
- * the class you are modifying, or you will get a compile error.
- *
- * Another way you could do this is like this:
- *
- * struct MyMenuLayer : Modify<MyMenuLayer, MenuLayer> {};
- */
-#include <Geode/modify/MenuLayer.hpp>
-class $modify(MyMenuLayer, MenuLayer) {
-	/**
-	 * Typically classes in GD are initialized using the `init` function, (though not always!),
-	 * so here we use it to add our own button to the bottom menu.
-	 *
-	 * Note that for all hooks, your signature has to *match exactly*,
-	 * `void init()` would not place a hook!
-	*/
-	bool init() {
-		/**
-		 * We call the original init function so that the
-		 * original class is properly initialized.
-		 */
-		if (!MenuLayer::init()) {
-			return false;
-		}
+// How long (in seconds) a midair click is remembered before it is thrown away.
+// 0.10 = 100 ms. Change this number to make the buffer longer or shorter.
+constexpr float BUFFER_WINDOW = 0.10f;
 
-		/**
-		 * You can use methods from the `geode::log` namespace to log messages to the console,
-		 * being useful for debugging and such. See this page for more info about logging:
-		 * https://docs.geode-sdk.org/tutorials/logging
-		*/
-		log::debug("Hello from my MenuLayer::init hook! This layer has {} children.", this->getChildrenCount());
+class $modify(BufferedGameLayer, GJBaseGameLayer) {
+    struct Fields {
+        bool pending = false;    // a click is waiting for the player to land
+        bool pendingP1 = true;   // which player the click was for
+        float age = 0.f;         // how long the click has been waiting
+        bool held = false;       // is the real button held down right now
+        bool injecting = false;  // true only while we send our own click
+    };
 
-		/**
-		 * See this page for more info about buttons
-		 * https://docs.geode-sdk.org/tutorials/buttons
-		*/
-		auto myButton = CCMenuItemSpriteExtra::create(
-			CCSprite::createWithSpriteFrameName("GJ_likeBtn_001.png"),
-			this,
-			/**
-			 * Here we use the name we set earlier for our modify class.
-			*/
-			menu_selector(MyMenuLayer::onMyButton)
-		);
+    void handleButton(bool down, int button, bool isPlayer1) {
+        if (button == 1 && !m_fields->injecting) {
+            m_fields->held = down;
+            if (down) {
+                auto player = isPlayer1 ? m_player1 : m_player2;
+                if (player && !player->m_isOnGround) {
+                    // clicked in the air: remember it
+                    m_fields->pending = true;
+                    m_fields->pendingP1 = isPlayer1;
+                    m_fields->age = 0.f;
+                }
+                else {
+                    m_fields->pending = false;
+                }
+            }
+        }
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
 
-		/**
-		 * Here we access the `bottom-menu` node by its ID, and add our button to it.
-		 * Node IDs are a Geode feature, see this page for more info about it:
-		 * https://docs.geode-sdk.org/tutorials/nodetree
-		*/
-		auto menu = this->getChildByID("bottom-menu");
-		menu->addChild(myButton);
+    void update(float dt) {
+        GJBaseGameLayer::update(dt);
 
-		/**
-		 * The `_spr` string literal operator just prefixes the string with
-		 * your mod id followed by a slash. This is good practice for setting your own node ids.
-		*/
-		myButton->setID("my-button"_spr);
+        if (!m_fields->pending) return;
 
-		/**
-		 * We update the layout of the menu to ensure that our button is properly placed.
-		 * This is yet another Geode feature, see this page for more info about it:
-		 * https://docs.geode-sdk.org/tutorials/layouts
-		*/
-		menu->updateLayout();
+        m_fields->age += dt;
+        if (m_fields->age > BUFFER_WINDOW) {
+            m_fields->pending = false;
+            return;
+        }
 
-		/**
-		 * We return `true` to indicate that the class was properly initialized.
-		 */
-		return true;
-	}
+        auto player = m_fields->pendingP1 ? m_player1 : m_player2;
+        if (player && player->m_isOnGround) {
+            m_fields->pending = false;
 
-	/**
-	 * This is the callback function for the button we created earlier.
-	 * The signature for button callbacks must always be the same,
-	 * return type `void` and taking a `CCObject*`.
-	*/
-	void onMyButton(CCObject*) {
-		FLAlertLayer::create("Geode", "Hello from my custom mod!", "OK")->show();
-	}
+            // If the button is still held, the game already jumps on landing,
+            // so we only need to step in when it was released before landing.
+            if (!m_fields->held) {
+                m_fields->injecting = true;
+                GJBaseGameLayer::handleButton(true, 1, m_fields->pendingP1);
+                GJBaseGameLayer::handleButton(false, 1, m_fields->pendingP1);
+                m_fields->injecting = false;
+            }
+        }
+    }
 };
